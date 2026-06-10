@@ -1,0 +1,17 @@
+spring:
+  main:
+    web-application-type: none
+  ai:
+    openai:
+      base-url: ${DEEPSEEK_BASE_URL:https://api.deepseek.com}
+      api-key: ${DEEPSEEK_API_KEY}
+      chat:
+        options:
+          model: ${DEEPSEEK_MODEL:deepseek-chat}
+          temperature: ${AGENT_TEMPERATURE:0.3}
+
+# ReAct Agent 配置
+agent:
+  max-steps: 20
+  timeout-seconds: 300
+  max-output-tokens: 4096
