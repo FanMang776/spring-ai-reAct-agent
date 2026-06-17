@@ -15,6 +15,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * SearchFilesTool 的单元测试。
  * 验证内容搜索、Glob 文件查找以及目录不存在时的错误处理。
  */
+class SearchFilesToolTest {
 
     private final SearchFilesTool tool = new SearchFilesTool();
 

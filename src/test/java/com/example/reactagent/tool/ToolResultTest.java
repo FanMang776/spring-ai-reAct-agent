@@ -6,24 +6,25 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * ToolResult 的单元测试。
- * 验证成功结果和失败结果的创建及其属性是否正确。
+ * 验证成功和失败结果的创建、输出错误信息等。
  */
+class ToolResultTest {
 
     @Test
-    void okShouldCreateSuccessResult() {
-        ToolResult result = ToolResult.ok("Operation completed");
+    void shouldCreateSuccessResult() {
+        ToolResult result = ToolResult.ok("operation completed");
 
         assertThat(result.success()).isTrue();
-        assertThat(result.output()).isEqualTo("Operation completed");
+        assertThat(result.output()).isEqualTo("operation completed");
         assertThat(result.error()).isNull();
     }
 
     @Test
-    void failShouldCreateErrorResult() {
-        ToolResult result = ToolResult.fail("Something went wrong");
+    void shouldCreateFailureResult() {
+        ToolResult result = ToolResult.fail("something went wrong");
 
         assertThat(result.success()).isFalse();
         assertThat(result.output()).isNull();
-        assertThat(result.error()).isEqualTo("Something went wrong");
+        assertThat(result.error()).isEqualTo("something went wrong");
     }
 }

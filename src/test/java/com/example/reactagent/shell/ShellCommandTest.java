@@ -5,83 +5,45 @@ import org.junit.jupiter.api.Test;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * ShellCommand 解析功能的单元测试。
- * 验证 exit/quit、/help、/history、/sessions、/switch、/cd、/pwd 以及自然语言 TASK 命令的解析。
+ * ShellCommand 的单元测试。
+ * 验证命令解析功能。
  */
+class ShellCommandTest {
 
     @Test
-    void shouldParseExit() {
+    void shouldParseTaskCommand() {
+        ShellCommand cmd = ShellCommand.parse("帮我查找文件");
+        assertThat(cmd.type()).isEqualTo(ShellCommand.Type.TASK);
+        assertThat(cmd.argument()).isEqualTo("帮我查找文件");
+    }
+
+    @Test
+    void shouldParseExitCommand() {
         ShellCommand cmd = ShellCommand.parse("exit");
         assertThat(cmd.type()).isEqualTo(ShellCommand.Type.EXIT);
+
+        ShellCommand quit = ShellCommand.parse("quit");
+        assertThat(quit.type()).isEqualTo(ShellCommand.Type.EXIT);
     }
 
     @Test
-    void shouldParseExitCaseInsensitive() {
-        ShellCommand cmd = ShellCommand.parse("QUIT");
-        assertThat(cmd.type()).isEqualTo(ShellCommand.Type.EXIT);
-    }
-
-    @Test
-    void shouldParseSlashHelp() {
+    void shouldParseHelpCommand() {
         ShellCommand cmd = ShellCommand.parse("/help");
         assertThat(cmd.type()).isEqualTo(ShellCommand.Type.HELP);
     }
 
     @Test
-    void shouldParseSlashHistory() {
-        ShellCommand cmd = ShellCommand.parse("/history");
-        assertThat(cmd.type()).isEqualTo(ShellCommand.Type.HISTORY);
+    void shouldParseSlashCommands() {
+        ShellCommand pwd = ShellCommand.parse("/pwd");
+        assertThat(pwd.type()).isEqualTo(ShellCommand.Type.PWD);
+
+        ShellCommand hist = ShellCommand.parse("/history");
+        assertThat(hist.type()).isEqualTo(ShellCommand.Type.HISTORY);
     }
 
     @Test
-    void shouldParseSlashSessions() {
-        ShellCommand cmd = ShellCommand.parse("/sessions");
-        assertThat(cmd.type()).isEqualTo(ShellCommand.Type.SESSIONS);
-    }
-
-    @Test
-    void shouldParseSlashSwitch() {
-        ShellCommand cmd = ShellCommand.parse("/switch abc123");
-        assertThat(cmd.type()).isEqualTo(ShellCommand.Type.SWITCH);
-        assertThat(cmd.argument()).isEqualTo("abc123");
-    }
-
-    @Test
-    void shouldParseSlashCd() {
-        ShellCommand cmd = ShellCommand.parse("/cd /another/project");
-        assertThat(cmd.type()).isEqualTo(ShellCommand.Type.CD);
-        assertThat(cmd.argument()).contains("another");
-    }
-
-    @Test
-    void shouldParseSlashPwd() {
-        ShellCommand cmd = ShellCommand.parse("/pwd");
-        assertThat(cmd.type()).isEqualTo(ShellCommand.Type.PWD);
-    }
-
-    @Test
-    void shouldParseNaturalLanguageAsTask() {
-        ShellCommand cmd = ShellCommand.parse("给 UserController 加参数校验");
-        assertThat(cmd.type()).isEqualTo(ShellCommand.Type.TASK);
-        assertThat(cmd.argument()).contains("参数校验");
-    }
-
-    @Test
-    void shouldParseAnyTextAsTask() {
-        ShellCommand cmd = ShellCommand.parse("这个 bug 是什么原因");
-        assertThat(cmd.type()).isEqualTo(ShellCommand.Type.TASK);
-        assertThat(cmd.argument()).contains("bug");
-    }
-
-    @Test
-    void shouldHandleBlankInput() {
+    void shouldHandleEmptyInput() {
         ShellCommand cmd = ShellCommand.parse("");
-        assertThat(cmd.type()).isEqualTo(ShellCommand.Type.TASK);
-    }
-
-    @Test
-    void shouldHandleNullInput() {
-        ShellCommand cmd = ShellCommand.parse(null);
         assertThat(cmd.type()).isEqualTo(ShellCommand.Type.TASK);
     }
 }

@@ -11,6 +11,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * RunCommandTool 的单元测试。
  * 验证命令执行、命令不存在时的错误处理以及指定工作目录的功能。
  */
+class RunCommandToolTest {
 
     private final RunCommandTool tool = new RunCommandTool();
 

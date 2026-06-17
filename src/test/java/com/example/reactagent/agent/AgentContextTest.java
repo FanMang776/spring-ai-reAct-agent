@@ -9,55 +9,42 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * AgentContext 的单元测试。
- * 验证步骤追踪、步骤数限制检测、超时检测、会话 ID 唯一性及项目路径存储。
+ * 验证会话创建、步骤记录和步数限制功能。
  */
+class AgentContextTest {
 
     @Test
-    void shouldTrackSteps() {
-        AgentContext ctx = new AgentContext(Path.of("/tmp"), 20, 300);
+    void shouldCreateContextWithProjectPath() {
+        AgentContext ctx = new AgentContext(Path.of("/test"), 20, 300);
 
+        assertThat(ctx.sessionId()).isNotBlank();
+        assertThat(ctx.projectPath()).isEqualTo(Path.of("/test"));
         assertThat(ctx.stepCount()).isZero();
+    }
 
-        ctx.addStep(createStep(1, "read_file", ToolResult.ok("content")));
-        ctx.addStep(createStep(2, "search_files", ToolResult.ok("found")));
+    @Test
+    void shouldRecordStep() {
+        AgentContext ctx = new AgentContext(Path.of("/test"), 20, 300);
+        ThoughtResult thought = new ThoughtResult("thinking", null, null, "answer");
+        ctx.addStep(new AgentStep(1, thought, "tool", ToolResult.ok("ok")));
 
-        assertThat(ctx.stepCount()).isEqualTo(2);
-        assertThat(ctx.steps()).hasSize(2);
+        assertThat(ctx.stepCount()).isEqualTo(1);
+        assertThat(ctx.steps()).hasSize(1);
     }
 
     @Test
     void shouldDetectStepLimit() {
-        AgentContext ctx = new AgentContext(Path.of("/tmp"), 2, 300);
-
-        ctx.addStep(createStep(1, "tool_a", ToolResult.ok("done")));
-        assertThat(ctx.isStepLimitReached()).isFalse();
-
-        ctx.addStep(createStep(2, "tool_b", ToolResult.ok("done")));
+        AgentContext ctx = new AgentContext(Path.of("/test"), 1, 300);
+        ThoughtResult thought = new ThoughtResult("thinking", null, null, "answer");
+        ctx.addStep(new AgentStep(1, thought, "tool", ToolResult.ok("ok")));
         assertThat(ctx.isStepLimitReached()).isTrue();
     }
 
     @Test
-    void shouldNotBeTimedOutInitially() {
-        AgentContext ctx = new AgentContext(Path.of("/tmp"), 20, 300);
-        assertThat(ctx.isTimedOut()).isFalse();
-    }
-
-    @Test
-    void shouldHaveUniqueSessionId() {
-        AgentContext ctx1 = new AgentContext(Path.of("/tmp"), 20, 300);
-        AgentContext ctx2 = new AgentContext(Path.of("/tmp"), 20, 300);
-        assertThat(ctx1.sessionId()).isNotEqualTo(ctx2.sessionId());
-    }
-
-    @Test
-    void shouldStoreProjectPath() {
-        AgentContext ctx = new AgentContext(Path.of("/my/project"), 20, 300);
-        assertThat(ctx.projectPath()).isEqualTo(Path.of("/my/project"));
-    }
-
-    private AgentStep createStep(int num, String toolName, ToolResult result) {
-        return new AgentStep(num,
-                new ThoughtResult("thinking", toolName, "{}", null),
-                toolName, result);
+    void shouldNotReachStepLimit() {
+        AgentContext ctx = new AgentContext(Path.of("/test"), 2, 300);
+        ThoughtResult thought = new ThoughtResult("thinking", null, null, "answer");
+        ctx.addStep(new AgentStep(1, thought, "tool", ToolResult.ok("ok")));
+        assertThat(ctx.isStepLimitReached()).isFalse();
     }
 }

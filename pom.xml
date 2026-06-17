@@ -45,6 +45,13 @@
             <version>${jline.version}</version>
         </dependency>
 
+        <!-- JavaParser AST -->
+        <dependency>
+            <groupId>com.github.javaparser</groupId>
+            <artifactId>javaparser-core</artifactId>
+            <version>3.28.2</version>
+        </dependency>
+
         <!-- Retry + AOP -->
         <dependency>
             <groupId>org.springframework.retry</groupId>

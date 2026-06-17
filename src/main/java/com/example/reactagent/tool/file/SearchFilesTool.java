@@ -8,6 +8,7 @@ import java.io.IOException;
 import java.nio.file.*;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.*;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 /**
@@ -98,6 +99,16 @@ public class SearchFilesTool implements Tool {
         Set<String> extensions = parseExtensions(fileTypes);
         List<String> results = new ArrayList<>();
 
+        // 预编译正则 Pattern，提高匹配效率
+        Pattern compiledPattern;
+        try {
+            compiledPattern = caseSensitive
+                ? Pattern.compile(pattern)
+                : Pattern.compile(pattern, Pattern.CASE_INSENSITIVE);
+        } catch (Exception e) {
+            return ToolResult.fail("Invalid regex pattern: " + e.getMessage());
+        }
+
         try (var files = Files.walk(root)) {
             files.filter(Files::isRegularFile)
                  .filter(p -> extensions.isEmpty() || extensions.contains(getExtension(p)))
@@ -107,11 +118,7 @@ public class SearchFilesTool implements Tool {
                          List<String> lines = Files.readAllLines(file);
                          for (int i = 0; i < lines.size() && results.size() < MAX_RESULTS; i++) {
                              String line = lines.get(i);
-                             // 匹配模式（区分大小写）
-                             boolean match = caseSensitive
-                                 ? line.contains(pattern)
-                                 : line.toLowerCase().contains(pattern.toLowerCase());
-                             if (match) {
+                             if (compiledPattern.matcher(line).find()) {
                                  results.add(root.relativize(file) + ":" + (i + 1) + ": " + line.trim());
                              }
                          }

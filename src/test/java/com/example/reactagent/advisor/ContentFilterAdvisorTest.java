@@ -10,6 +10,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * 内容过滤器顾问的单元测试。
  * 验证敏感信息（密码、密钥等）是否被正确掩码，以及正常内容是否不受影响。
  */
+class ContentFilterAdvisorTest {
 
     private final ContentFilterAdvisor advisor = new ContentFilterAdvisor();
 

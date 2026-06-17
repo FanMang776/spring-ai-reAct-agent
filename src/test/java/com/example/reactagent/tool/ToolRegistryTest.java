@@ -13,6 +13,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * ToolRegistry 的单元测试。
  * 验证工具注册、按名称查找、列出所有工具以及生成 Prompt 工具定义的功能。
  */
+class ToolRegistryTest {
 
     private ToolRegistry registry;
     private Tool dummyTool;

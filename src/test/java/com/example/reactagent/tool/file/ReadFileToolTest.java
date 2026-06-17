@@ -15,6 +15,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * ReadFileTool 的单元测试。
  * 验证全文件读取、行范围读取、文件不存在报错以及行号标注功能。
  */
+class ReadFileToolTest {
 
     private final ReadFileTool tool = new ReadFileTool();
 

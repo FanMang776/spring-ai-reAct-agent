@@ -15,6 +15,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * EditFileTool 的单元测试。
  * 验证文本替换、old_str 未找到时的报错、以及 old_str 不唯一时的报错。
  */
+class EditFileToolTest {
 
     private final EditFileTool tool = new EditFileTool();
 

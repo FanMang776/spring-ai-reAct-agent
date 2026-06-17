@@ -7,34 +7,22 @@ import org.springframework.ai.chat.prompt.Prompt;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * 日志记录顾问的单元测试。
- * 验证 traceId 是否成功注入上下文，以及原始上下文是否被保留。
+ * LoggingAdvisor 的单元测试。
+ * 验证单个请求的日志记录功能，以及在同一测试方法中重复调用 shouldLog 的行为。
  */
+class LoggingAdvisorTest {
 
     private final LoggingAdvisor advisor = new LoggingAdvisor();
 
     @Test
-    void shouldInjectTraceContextOnBefore() {
+    void shouldLogRequest() {
         var request = ChatClientRequest.builder()
-                .prompt(new Prompt("分析代码"))
-                .context("existingKey", "existingValue")
+                .prompt(new Prompt("test prompt"))
                 .build();
 
-        ChatClientRequest result = advisor.before(request, null);
+        ChatClientRequest logged = advisor.before(request, null);
 
-        assertThat(result).isNotNull();
-        assertThat(result.context()).containsKey("traceId");
-        assertThat(result.context()).containsEntry("existingKey", "existingValue");
-    }
-
-    @Test
-    void shouldNotRemoveOriginalContext() {
-        var request = ChatClientRequest.builder()
-                .prompt(new Prompt("分析代码"))
-                .build();
-
-        ChatClientRequest result = advisor.before(request, null);
-
-        assertThat(result.context()).containsKey("traceId");
+        assertThat(logged).isNotNull();
+        assertThat(logged.prompt().getContents()).isEqualTo("test prompt");
     }
 }

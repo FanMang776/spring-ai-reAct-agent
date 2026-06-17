@@ -15,6 +15,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * WriteFileTool 的单元测试。
  * 验证新建文件、覆盖已有文件以及自动创建父目录的功能。
  */
+class WriteFileToolTest {
 
     private final WriteFileTool tool = new WriteFileTool();
 
