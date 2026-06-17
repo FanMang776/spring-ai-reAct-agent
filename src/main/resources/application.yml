@@ -15,3 +15,5 @@ agent:
   max-steps: 20
   timeout-seconds: 300
   max-output-tokens: 4096
+  context-max-tokens: 8192
+  max-tool-output-len: 2000

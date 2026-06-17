@@ -1,5 +1,6 @@
 package com.example.reactagent.agent;
 
+import com.example.reactagent.persistence.SessionStore;
 import com.example.reactagent.tool.Tool;
 import com.example.reactagent.tool.ToolRegistry;
 import com.example.reactagent.tool.ToolResult;
@@ -7,6 +8,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.ai.chat.client.ChatClient;
+import org.springframework.ai.chat.metadata.Usage;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import reactor.core.publisher.Flux;
@@ -30,50 +32,43 @@ public class ReActAgent {
 
     private static final Logger log = LoggerFactory.getLogger(ReActAgent.class);
 
-    /** Spring AI ChatClient，用于与 LLM 通信 */
     private final ChatClient chatClient;
-    /** 工具注册中心，根据名称查找 Tool */
     private final ToolRegistry toolRegistry;
-    /** Jackson ObjectMapper，用于解析 LLM 返回的 JSON 参数 */
     private final ObjectMapper objectMapper;
-    /** 最大 ReAct 迭代步数（来自配置 agent.max-steps） */
+    private final ContextManager contextManager;
+    private final SessionStore sessionStore;
     private final int maxSteps;
-    /** 会话超时秒数（来自配置 agent.timeout-seconds） */
     private final long timeoutSeconds;
 
-    /** 供外部读取最大步数配置 */
     public int getMaxSteps() { return maxSteps; }
-    /** 供外部读取超时配置 */
     public long getTimeoutSeconds() { return timeoutSeconds; }
 
     public ReActAgent(ChatClient chatClient, ToolRegistry toolRegistry,
+                      ContextManager contextManager, SessionStore sessionStore,
                       @Value("${agent.max-steps:20}") int maxSteps,
                       @Value("${agent.timeout-seconds:300}") long timeoutSeconds) {
         this.chatClient = chatClient;
         this.toolRegistry = toolRegistry;
         this.objectMapper = new ObjectMapper();
+        this.contextManager = contextManager;
+        this.sessionStore = sessionStore;
         this.maxSteps = maxSteps;
         this.timeoutSeconds = timeoutSeconds;
     }
 
+    // ====================== Public Entry Points ======================
+
     /**
      * 启动 ReAct Agent — 自动创建上下文并运行。
-     *
-     * @param requirement 用户原始需求
-     * @param projectPath 项目根路径
-     * @return 流式输出，每个元素是一段文本（思考过程、工具调用、结果等）
      */
     public Flux<String> run(String requirement, Path projectPath) {
         AgentContext ctx = new AgentContext(projectPath, maxSteps, timeoutSeconds);
+        ctx.setRequirement(requirement);
         return run(requirement, ctx);
     }
 
     /**
      * 在已有上下文中继续运行 Agent（支持多会话恢复）。
-     *
-     * @param requirement 用户原始需求
-     * @param ctx         已有会话上下文（含历史步骤）
-     * @return 流式输出
      */
     public Flux<String> run(String requirement, AgentContext ctx) {
         return Flux.create(sink -> {
@@ -89,124 +84,151 @@ public class ReActAgent {
         });
     }
 
+    // ====================== ReAct Main Loop ======================
+
     /**
      * ReAct 主循环：
-     * 1. 调用 LLM 推理 → ThoughtResult
-     * 2. 如果是 finalAnswer → 输出并结束
-     * 3. 如果是 toolCall → 执行工具，记录步骤，继续循环
-     * 4. 达到步数/时间限制 → 生成摘要后结束
+     * 1. 通过 ContextManager 构建 system + user prompt
+     * 2. 调用 LLM（携带 conversationId 供 ChatMemoryAdvisor 注入历史）
+     * 3. 如果是 finalAnswer -> 输出并结束
+     * 4. 如果是 toolCall -> 执行工具，记录步骤，持久化，继续循环
+     * 5. 达到步数/时间限制 -> 生成摘要后结束
      */
-    private void loop(String requirement, AgentContext ctx, reactor.core.publisher.FluxSink<String> sink) {
+    private void loop(String requirement, AgentContext ctx,
+                      reactor.core.publisher.FluxSink<String> sink) {
         while (!ctx.isStepLimitReached() && !ctx.isTimedOut()) {
             int stepNum = ctx.stepCount() + 1;
 
             sink.next(formatThinking(stepNum));
-            ThoughtResult thought = callLLM(requirement, ctx);
-            log.info("Step {}: thinking={}, toolName={}", stepNum, thought.thinking(), thought.toolName());
+            LLMResult result = callLLM(requirement, ctx);
+            log.info("Step {}: thinking={}, toolName={}, tokens={}",
+                    stepNum, result.thought.thinking(), result.thought.toolName(),
+                    result.promptTokens);
 
-            // LLM 认为任务完成，输出最终答案
-            if (thought.isFinalAnswer()) {
-                sink.next(formatFinalAnswer(thought.finalAnswer()));
+            // 记录 token 历史 -> ContextManager 会检查是否需要压缩
+            ctx.getPromptTokenHistory().add(result.promptTokens);
+            contextManager.checkTokenBudget(ctx);
+
+            // 持久化当前状态（每步后保存，最多丢一步）
+            sessionStore.saveSession(ctx, requirement);
+
+            // LLM 认为任务完成
+            if (result.thought.isFinalAnswer()) {
+                sink.next(formatFinalAnswer(result.thought.finalAnswer()));
                 return;
             }
 
-            // LLM 决定调用某个工具
-            if (thought.isToolCall()) {
-                Optional<Tool> toolOpt = toolRegistry.select(thought.toolName());
-                // 工具不存在 → 记录失败步骤
+            // LLM 决定调用工具
+            if (result.thought.isToolCall()) {
+                Optional<Tool> toolOpt = toolRegistry.select(result.thought.toolName());
                 if (toolOpt.isEmpty()) {
-                    sink.next(formatToolNotFound(thought.toolName()));
-                    ctx.addStep(new AgentStep(stepNum, thought, thought.toolName(),
-                            ToolResult.fail("Tool not found: " + thought.toolName())));
+                    sink.next(formatToolNotFound(result.thought.toolName()));
+                    ctx.addStep(new AgentStep(stepNum, result.thought, result.thought.toolName(),
+                            ToolResult.fail("Tool not found: " + result.thought.toolName())));
                     continue;
                 }
 
                 Tool tool = toolOpt.get();
                 sink.next(formatAction(tool));
 
-                // 解析工具参数并执行
-                Map<String, Object> params = parseToolInput(thought.toolInput());
-                ToolResult result = tool.execute(params);
-                sink.next(formatObservation(result));
-                // 将执行结果记录到上下文，供下一轮 LLM 调用使用
-                ctx.addStep(new AgentStep(stepNum, thought, thought.toolName(), result));
+                Map<String, Object> params = parseToolInput(result.thought.toolInput());
+                ToolResult toolResult = tool.execute(params);
+                sink.next(formatObservation(toolResult));
+
+                ctx.addStep(new AgentStep(stepNum, result.thought,
+                        result.thought.toolName(), toolResult));
             }
         }
 
         // 步数/时间限制到达，生成摘要
         sink.next("\n[WARN] Reached step/time limit. Generating summary...\n");
-        String summary = generateSummary(ctx);
+        String summary = contextManager.generateSummary(ctx, requirement);
         sink.next(summary);
+
+        // 最终持久化
+        sessionStore.saveSession(ctx, requirement);
     }
+
+    // ====================== LLM Call ======================
+
+    /**
+     * LLM 调用结果包装（包含 ThoughtResult 和 Token 用量）。
+     */
+    private record LLMResult(ThoughtResult thought, int promptTokens) {}
 
     /**
      * 调用 LLM 进行推理。
-     * 构建系统提示（角色 + 可用工具定义）和用户提示（原始需求 + 历史步骤）后发给 LLM，
-     * 期望返回符合 ThoughtResult JSON 结构的响应。
+     * <p>
+     * 通过 MessageChatMemoryAdvisor 自动注入对话历史，
+     * 通过 "chat_memory_conversation_id" advisor 参数区分不同会话。
      */
-    private ThoughtResult callLLM(String requirement, AgentContext ctx) {
-        String systemPrompt = buildSystemPrompt(ctx);
-        String userPrompt = buildUserPrompt(requirement, ctx);
+    private LLMResult callLLM(String requirement, AgentContext ctx) {
+        String systemPrompt = contextManager.buildSystemPrompt(ctx);
+        String userPrompt = contextManager.buildUserPrompt(requirement, ctx);
 
-        return chatClient.prompt()
+        var response = chatClient.prompt()
                 .system(systemPrompt)
                 .user(userPrompt)
+                .advisors(a -> a.param("chat_memory_conversation_id", ctx.sessionId()))
                 .call()
-                .entity(ThoughtResult.class);
-    }
+                .chatResponse();
 
-    /**
-     * 构建系统提示：设置 Agent 角色、行为规则、当前项目路径、可用工具定义、响应格式要求。
-     */
-    private String buildSystemPrompt(AgentContext ctx) {
-        return """
-                You are a senior Java developer assistant. You have access to tools for reading, writing,
-                editing, and searching code files, and running shell commands.
-
-                CRITICAL RULES:
-                1. You MUST use tools to interact with the codebase. Do NOT guess or fabricate code.
-                2. Before editing any file, read it first to understand its current state.
-                3. After making changes, verify them (e.g., run tests if applicable).
-                4. Never execute destructive commands without considering the impact.
-                5. When the task is complete, provide a clear final_answer.
-
-                PROJECT PATH: %s
-
-                RESPONSE FORMAT (JSON):
-                {
-                  "thinking": "your reasoning step by step",
-                  "toolName": "tool_name or null",
-                  "toolInput": "JSON params string or null",
-                  "finalAnswer": "final answer to user or null"
-                }
-
-                %s
-                """.formatted(ctx.projectPath(), toolRegistry.buildToolDefinitionsForPrompt());
-    }
-
-    /**
-     * 构建用户提示：包含原始需求 + 之前所有步骤的执行结果（每条截断至 500 字符）。
-     */
-    private String buildUserPrompt(String requirement, AgentContext ctx) {
-        StringBuilder sb = new StringBuilder();
-        sb.append("USER REQUEST: ").append(requirement).append("\n\n");
-
-        if (!ctx.steps().isEmpty()) {
-            sb.append("## Previous Steps\n");
-            for (AgentStep step : ctx.steps()) {
-                sb.append("Step ").append(step.stepNumber()).append(":\n");
-                sb.append("  Tool: ").append(step.toolName()).append("\n");
-                sb.append("  Result: ").append(truncate(step.toolResult().output(), 500)).append("\n\n");
-            }
+        // 提取 Token 用量
+        int promptTokens = 0;
+        Usage usage = response.getMetadata() != null
+                ? response.getMetadata().getUsage() : null;
+        if (usage != null) {
+            promptTokens = usage.getPromptTokens() != null
+                    ? usage.getPromptTokens() : 0;
         }
 
-        return sb.toString();
+        // 反序列化 LLM 响应为 ThoughtResult
+        // 处理 LLM 在 JSON 前后附加自然语言的情况（如"好的，我来分析..."）
+        String content = response.getResult().getOutput().getText();
+        ThoughtResult thought;
+        try {
+            String json = extractJsonBlock(content);
+            if (json != null) {
+                thought = objectMapper.readValue(json, ThoughtResult.class);
+            } else {
+                throw new RuntimeException("No JSON block found in response");
+            }
+        } catch (Exception e) {
+            log.warn("Failed to parse LLM response as ThoughtResult. Raw (first 200): {}",
+                    content.length() > 200 ? content.substring(0, 200) + "..." : content);
+            log.debug("Full LLM response: {}", content);
+            thought = new ThoughtResult(
+                    "Failed to parse response: " + e.getMessage(),
+                    null, null,
+                    "I encountered an error processing the response. Please try again.");
+        }
+
+        return new LLMResult(thought, promptTokens);
     }
 
     /**
-     * 将 LLM 返回的 JSON 工具参数字符串解析为 Map。
-     * 解析失败时兜底为 {"command": 原始输入}。
+     * 从 LLM 响应文本中提取第一个 JSON 对象块。
+     * LLM 经常在 JSON 前后附加自然语言，此方法通过查找首对 {@code {} } 边界剥离干扰文本。
      */
+    private String extractJsonBlock(String text) {
+        if (text == null || text.isBlank()) return null;
+        int start = text.indexOf('{');
+        if (start == -1) return null;
+        // 查找匹配的闭合括号（支持嵌套）
+        int depth = 0;
+        for (int i = start; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (c == '{') depth++;
+            else if (c == '}') depth--;
+            if (depth == 0) {
+                return text.substring(start, i + 1);
+            }
+        }
+        return null;
+    }
+
+    // ====================== Tool Input Parsing ======================
+
     @SuppressWarnings("unchecked")
     private Map<String, Object> parseToolInput(String toolInput) {
         try {
@@ -217,57 +239,38 @@ public class ReActAgent {
         }
     }
 
-    /**
-     * 生成会话摘要（步数/时间限制到达时调用）。
-     * 注意：当前版本仅传入步数，缺少历史步骤和原始需求，导致摘要缺乏信息量。
-     */
-    private String generateSummary(AgentContext ctx) {
-        String prompt = """
-                You are summarizing an incomplete session. Based on the steps taken so far,
-                provide a brief summary of what was accomplished and what remains to be done.
+    // ====================== Output Formatting ======================
 
-                Steps completed: %d
-                """.formatted(ctx.stepCount());
-
-        return chatClient.prompt(prompt).call().content();
-    }
-
-    // ========== 输出格式化方法 ==========
-
-    /** 输出会话头部：会话 ID、项目路径、配置信息 */
     private String formatHeader(AgentContext ctx) {
         return "\n=== ReAct Agent Session [" + ctx.sessionId() + "] ===\n" +
                 "Project: " + ctx.projectPath() + "\n" +
                 "Max Steps: " + maxSteps + " | Timeout: " + timeoutSeconds + "s\n\n";
     }
 
-    /** 输出"思考中"提示 */
     private String formatThinking(int step) {
         return "\n[Step " + step + "] ...thinking...\n";
     }
 
-    /** 根据工具安全等级输出对应的操作提示图标 */
     private String formatAction(Tool tool) {
         String icon = switch (tool.safety()) {
-            case SAFE -> "📖";
-            case NEEDS_CONFIRM -> "✏️";
-            case DESTRUCTIVE -> "⚠️";
+            case SAFE -> "\uD83D\uDCD6";
+            case NEEDS_CONFIRM -> "\u270F\uFE0F";
+            case DESTRUCTIVE -> "\u26A0\uFE0F";
         };
         return "  " + icon + " Calling: " + tool.name() + "\n";
     }
 
-    /** 输出工具执行结果（成功/失败） */
     private String formatObservation(ToolResult result) {
-        String prefix = result.success() ? "  ✅ Result:" : "  ❌ Error:";
-        return prefix + "\n" + indent(result.success() ? result.output() : result.error(), 4) + "\n";
+        String prefix = result.success()
+                ? "  \u2705 Result:" : "  \u274C Error:";
+        return prefix + "\n"
+                + indent(result.success() ? result.output() : result.error(), 4) + "\n";
     }
 
-    /** 输出工具未找到提示 */
     private String formatToolNotFound(String name) {
-        return "  ❌ Tool not found: " + name + "\n";
+        return "  \u274C Tool not found: " + name + "\n";
     }
 
-    /** 输出最终答案 */
     private String formatFinalAnswer(String answer) {
         return "\n=== Final Answer ===\n" + answer + "\n";
     }
@@ -277,11 +280,5 @@ public class ReActAgent {
         if (text == null) return " ".repeat(spaces) + "null";
         String pad = " ".repeat(spaces);
         return pad + text.replace("\n", "\n" + pad);
-    }
-
-    /** 文本截断辅助方法 */
-    private String truncate(String text, int maxLen) {
-        if (text == null) return "null";
-        return text.length() > maxLen ? text.substring(0, maxLen) + "..." : text;
     }
 }
